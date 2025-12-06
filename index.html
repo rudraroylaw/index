@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Vehicle Verification — Secure</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Roboto, "Helvetica Neue", Arial; background:#f5f7fb; color:#111; margin:0; padding:20px; display:flex; align-items:center; justify-content:center; min-height:100vh;}
+    .card { background:white; border-radius:12px; box-shadow:0 6px 18px rgba(20,30,60,0.08); width:420px; padding:22px; }
+    h1 { margin:0 0 8px; font-size:20px; }
+    p { color:#555; font-size:14px; margin:6px 0 14px; }
+    button { background:#0b69ff; color:white; border:0; padding:10px 14px; border-radius:8px; cursor:pointer; font-weight:600; }
+    button[disabled]{ opacity:0.6; cursor:not-allowed;}
+    .preview { margin-top:12px; display:flex; gap:10px; align-items:center;}
+    video, img { width:140px; height:100px; object-fit:cover; border-radius:8px; background:#eee; }
+    .consent { font-size:13px; color:#333; margin:10px 0; }
+    .small { font-size:12px; color:#777; margin-top:8px; }
+    .danger { color:#b00; font-weight:600; }
+    .success { color: #0a8a3a; font-weight:600; }
+  </style>
+</head>
+<body>
+  <div class="card" role="main">
+    <h1>Vehicle verification</h1>
+    <p>To confirm ownership, please allow a quick selfie (front camera) and share your location. This will be used only for verification and will be securely stored for 30 days.</p>
+
+    <div class="consent">
+      <label><input id="agree" type="checkbox"> I consent to capture my selfie and location for verification (required)</label>
+    </div>
+
+    <div>
+      <button id="startBtn" disabled>Start verification</button>
+      <button id="captureBtn" style="margin-left:8px" disabled>Capture & Upload</button>
+    </div>
+
+    <div class="preview" aria-live="polite">
+      <video id="video" autoplay playsinline></video>
+      <img id="snapshot" alt="snapshot preview" />
+      <div style="flex:1">
+        <div class="small" id="status">Status: Waiting for consent</div>
+        <div class="small" id="coords"></div>
+      </div>
+    </div>
+
+    <div class="small" style="margin-top:12px">
+      <strong>Privacy:</strong> You can cancel at any time. Contact: privacy@yourdomain.example
+    </div>
+
+  </div>
+
+<script>
+const agree = document.getElementById('agree');
+const startBtn = document.getElementById('startBtn');
+const captureBtn = document.getElementById('captureBtn');
+const video = document.getElementById('video');
+const snapshot = document.getElementById('snapshot');
+const statusEl = document.getElementById('status');
+const coordsEl = document.getElementById('coords');
+
+let stream = null;
+let currentCoords = null;
+
+agree.addEventListener('change', () => {
+  startBtn.disabled = !agree.checked;
+  statusEl.textContent = agree.checked ? 'Ready — click Start verification' : 'Status: Waiting for consent';
+});
+
+startBtn.addEventListener('click', async () => {
+  startBtn.disabled = true;
+  statusEl.textContent = 'Requesting camera permission...';
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    video.srcObject = stream;
+    statusEl.textContent = 'Camera ready. Requesting location...';
+  } catch (err) {
+    statusEl.textContent = 'Camera access denied or not available. Please allow camera.';
+    startBtn.disabled = false;
+    return;
+  }
+
+  // Request geolocation
+  if (!('geolocation' in navigator)) {
+    coordsEl.textContent = 'Geolocation not available in this browser.';
+  } else {
+    navigator.geolocation.getCurrentPosition((pos) => {
+      currentCoords = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        ts: pos.timestamp
+      };
+      coordsEl.textContent = `Location: ${currentCoords.latitude.toFixed(6)}, ${currentCoords.longitude.toFixed(6)} (±${Math.round(currentCoords.accuracy)}m)`;
+      statusEl.textContent = 'Ready to capture. Click "Capture & Upload".';
+      captureBtn.disabled = false;
+    }, (err) => {
+      coordsEl.textContent = 'Location permission denied or unavailable.';
+      statusEl.textContent = 'You can still capture image without location.';
+      captureBtn.disabled = false;
+    }, { enableHighAccuracy: true, timeout:10000 });
+  }
+});
+
+captureBtn.addEventListener('click', async () => {
+  captureBtn.disabled = true;
+  statusEl.textContent = 'Capturing snapshot...';
+
+  // capture image from video
+  const w = video.videoWidth || 640;
+  const h = video.videoHeight || 480;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+  snapshot.src = dataUrl;
+
+  statusEl.textContent = 'Uploading...';
+
+  // Prepare payload
+  const payload = {
+    timestamp: Date.now(),
+    coords: currentCoords,
+  };
+
+  // convert dataURL to blob
+  function dataURLtoBlob(dataurl) {
+    const arr = dataurl.split(',');
+    const mime = arr[0].match(/:(.*?);/)[1];
+    const bstr = atob(arr[1]);
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) u8arr[n] = bstr.charCodeAt(n);
+    return new Blob([u8arr], { type: mime });
+  }
+  const imageBlob = dataURLtoBlob(dataUrl);
+  const form = new FormData();
+  form.append('selfie', imageBlob, 'selfie.jpg');
+  form.append('meta', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+
+  try {
+    const res = await fetch('/upload', {
+      method: 'POST',
+      body: form
+    });
+    if (res.ok) {
+      statusEl.textContent = 'Upload succeeded. Verification submitted.';
+      statusEl.classList.add('success');
+    } else {
+      const txt = await res.text();
+      statusEl.textContent = 'Upload failed: ' + res.status + ' ' + txt;
+      statusEl.classList.add('danger');
+    }
+  } catch (err) {
+    statusEl.textContent = 'Upload error: ' + err.message;
+    statusEl.classList.add('danger');
+  } finally {
+    captureBtn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
